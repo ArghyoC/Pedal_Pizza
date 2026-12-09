@@ -1,12 +1,9 @@
 using UnityEngine;
 
-/// <summary>
-/// Marks an area as a surface type (dirt, grass, gravel...).
-/// Put this on a GameObject with a Collider set to "Is Trigger" that covers the area
-/// (make the box tall enough that the bike is inside it while riding).
-/// BikeController reads these values while the bike is inside the zone.
-/// If zones overlap, the most recently entered zone wins.
-/// </summary>
+/// summary
+/// Marks an area as a surface type (dirt, grass, road... etc)
+/// affects the bikes speed, pedal power, wobble, and resistsnce
+
 public class SurfaceZone : MonoBehaviour
 {
     public string surfaceName = "Dirt";
@@ -25,7 +22,6 @@ public class SurfaceZone : MonoBehaviour
 
     private void Reset()
     {
-        // Convenience: when you add the component, make sure the collider is a trigger.
         var col = GetComponent<Collider>();
         if (col != null) col.isTrigger = true;
     }

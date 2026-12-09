@@ -1,10 +1,9 @@
 using UnityEngine;
 
-/// <summary>
+/// summary
 /// Simple chase camera for the bike. Attach to the Main Camera and drag the bike into Target.
-/// It follows the bike's heading (yaw only), so the picture does not roll when the bike leans
-/// and does not jolt up and down on every small bump.
-/// </summary>
+/// It follows the bike's heading
+
 public class FollowCamera : MonoBehaviour
 {
     public Transform target;

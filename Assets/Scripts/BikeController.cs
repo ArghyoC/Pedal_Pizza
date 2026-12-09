@@ -3,123 +3,137 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.InputSystem;
 
-/// <summary>
-/// Pedal Pizza bike controller (Unity 6, new Input System).
-///
-/// Design: the Rigidbody stays upright (rotation frozen) and rolls over the ground on a
-/// round collider, which handles small bumps smoothly. Balance is a separate "lean" value
-/// that we simulate ourselves (an inverted pendulum). Bumps, off-road wobble and turning
-/// push the lean around; the player pushes back with A/D. If lean passes fallAngle, the
-/// rider falls. The visual model child is tilted to show the lean.
-///
-/// Controls: alternate left/right mouse click = pedal, mouse X = steer,
-///           A/D = lean correction, W (held) = stand on pedals to absorb bumps, S = brake.
-/// </summary>
+/// summary
+/// Controlls for the bike (pedaling, movement, stearing, balance, bumps, falling, braking)
+
 [RequireComponent(typeof(Rigidbody))]
 public class BikeController : MonoBehaviour
 {
     [Header("References")]
-    [Tooltip("Child object holding the bike/rider mesh. Its pivot should be at ground level.")]
-    public Transform model;
+    public Transform model; // drag the bike mesh here
 
     [Header("Pedaling")]
-    public float pedalKick = 4f;             // power added per good click
-    public float maxPedalPower = 8f;         // cap (acceleration in m/s^2)
-    public float pedalDecay = 6f;            // power lost per second
-    public float minPedalInterval = 0.12f;   // faster clicks than this are ignored (anti-mash)
-    public Vector2 sweetSpotInterval = new Vector2(0.22f, 0.6f); // full power inside this window
-    public float offBeatPower = 0.6f;        // power multiplier for clicks outside the window
-    public float sameButtonPenalty = 0.5f;   // pedalPower multiplier if you click the same button twice
+    public float pedalKick = 4f;             
+    public float maxPedalPower = 8f;         
+    public float pedalDecay = 6f;            
+    public float minPedalInterval = 0.12f;   
+    public Vector2 sweetSpotInterval = new Vector2(0.22f, 0.6f); 
+    public float offBeatPower = 0.6f;        
+    public float sameButtonPenalty = 0.5f;   
 
     [Header("Movement")]
-    public float baseDrag = 0.6f;            // terminal speed ~ pedalPower / drag
+    public float baseDrag = 0.6f;            
     public float brakeDrag = 4f;
-    public float lateralGrip = 0.25f;        // 0..1 per physics step; higher = less sliding
-    public float fullControlSpeed = 4f;      // speed at which steering/stability are at 100%
+    public float lateralGrip = 0.25f;        
+    public float fullControlSpeed = 4f;      
 
     [Header("Steering")]
     public float degreesPerMousePixel = 0.1f;
-    public float maxYawRate = 120f;          // degrees per second
+    public float maxYawRate = 120f;          
 
     [Header("Balance (lean in degrees)")]
     public float fallAngle = 35f;
-    public float gravityFactor = 40f;        // how fast the bike falls over by itself
-    public float lowSpeedInstability = 2f;   // gravity multiplier when nearly stopped
-    public float leanControl = 120f;         // push from A/D
-    public float turnLeanFactor = 1.2f;      // how much sharp turns at speed throw your balance
+    public float gravityFactor = 40f;        
+    public float lowSpeedInstability = 2f;   
+    public float leanControl = 120f;         
+    public float turnLeanFactor = 1.2f;      
     public float leanDamping = 2.5f;
-    public float noiseSpeed = 4f;            // wobble frequency
-    public float roadWobble = 2f;            // wobble on plain road (no SurfaceZone)
-    public float zoneBlendTime = 0.4f;       // seconds to fade in/out of a surface's effects
-    public float standstillWobble = 0.15f;   // fraction of wobble that still applies when nearly stopped
+    public float noiseSpeed = 4f;            
+    public float roadWobble = 2f;            
+    public float zoneBlendTime = 0.4f;       
+    public float standstillWobble = 0.15f;   
 
     [Header("Bumps")]
-    public float bumpThreshold = 0.25f;      // vertical speed change per physics step that counts as a bump
-    public float bumpKick = 20f;             // lean velocity (deg/s) added per bump, before scaling
-    public float bumpCooldown = 0.2f;        // seconds between bump kicks (one bump = one kick)
-    public float maxBumpSpeed = 10f;         // speed at which bumps hit at full strength
-    public float absorbMultiplier = 0.5f;    // bump kick multiplier while holding W
+    public float bumpThreshold = 0.25f;      
+    public float bumpKick = 20f;             
+    public float bumpCooldown = 0.2f;        
+    public float maxBumpSpeed = 10f;         
+    public float absorbMultiplier = 0.5f;    
 
     [Header("Falling")]
     public float getUpTime = 1.5f;
     public float fallenVisualAngle = 80f;
 
     [Header("Debug")]
-    public bool showDebug = true;            // on-screen speed / lean readout
+    public bool showDebug = true;            
 
-    [Header("Events (hook up pizza damage, time penalty, UI here)")]
+    [Header("Events")]
     public UnityEvent onFall;
     public UnityEvent onGetUp;
-    public UnityEvent<float> onBump;         // severity (0+); use for pizza damage
+    public UnityEvent<float> onBump;         
 
-    // ---- read-only values for the HUD ----
     public float Speed { get; private set; }
-    public float Lean { get; private set; }                       // signed degrees
+    public float Lean { get; private set; }                       
     public float Lean01 => Mathf.Clamp01(Mathf.Abs(Lean) / fallAngle);
     public bool IsFallen { get; private set; }
-    public string CurrentSurface => ActiveZone != null ? ActiveZone.surfaceName : "Road";
+    public string CurrentSurface => activeZone != null ? activeZone.surfaceName : "Road";
 
-    // ---- internals ----
     private Rigidbody rb;
-    private float yaw, leanVel, pedalPower, steerAccum, yawRate, prevVy, bumpTimer;
-    private float curPedalMult = 1f, curExtraDrag, curWobble, curBumpMult = 1f;
-    private float leanInput; private bool braking, absorbing;
-    private int lastPedalSide; private float lastPedalTime = -10f;
-    private float lastGroundedTime = -10f; private Vector3 groundNormal = Vector3.up;
-    private float fallTimer; private float fallSide = 1f;
+    private float yaw;
+    private float leanVel; 
+    private float pedalPower; 
+    private float steerAccum; 
+    private float yawRate; 
+    private float prevVy; 
+    private float bumpTimer;
+    private float curPedalMult = 1f;
+    private float curExtraDrag; 
+    private float curWobble; 
+    private float curBumpMult = 1f;
+    private float leanInput; 
+    private bool braking; 
+    private bool absorbing;
+    private int lastPedalSide; 
+    private float lastPedalTime = -10f;
+    private float lastGroundedTime = -10f; 
+    private Vector3 groundNormal = Vector3.up;
+    private float fallTimer; 
+    private float fallSide = 1f;
+    
+    // claude helped me write this list handling part because I kept getting null refs with LINQ
     private readonly List<SurfaceZone> zones = new List<SurfaceZone>();
-    private SurfaceZone ActiveZone => zones.Count > 0 ? zones[zones.Count - 1] : null;
-    private bool Grounded => Time.time - lastGroundedTime < 0.1f;
+    private SurfaceZone activeZone => zones.Count > 0 ? zones[zones.Count - 1] : null;
+    private bool isGrounded => Time.time - lastGroundedTime < 0.1f;
+
+    private void Start()
+    {
+        Cursor.lockState = CursorLockMode.Locked;                  
+    }
 
     private void Awake()
     {
         rb = GetComponent<Rigidbody>();
-        rb.constraints = RigidbodyConstraints.FreezeRotation;      // we handle yaw and lean ourselves
-        rb.interpolation = RigidbodyInterpolation.Interpolate;     // smooth visuals
+        rb.constraints = RigidbodyConstraints.FreezeRotation;      
+        rb.interpolation = RigidbodyInterpolation.Interpolate;     
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
         yaw = transform.eulerAngles.y;
         curWobble = roadWobble;
         if (model == null)
-            Debug.LogWarning("BikeController: 'Model' is not assigned, so the bike will not visibly lean. Drag the Model child into the Model field.", this);
+            Debug.LogWarning("assign the model in inspector!!", this);
     }
 
-    private void Start()
+    private void OnTriggerExit(Collider other)
     {
-        Cursor.lockState = CursorLockMode.Locked;                  // Esc releases it in the editor
+        var z = other.GetComponent<SurfaceZone>();
+        if (z != null) zones.Remove(z);
     }
 
-    // Read input every frame; consume it in FixedUpdate.
     private void Update()
     {
-        var mouse = Mouse.current; var kb = Keyboard.current;
-        if (mouse == null || kb == null) return;
+        var m = Mouse.current; 
+        var kb = Keyboard.current;
+        if (m == null || kb == null) return;
 
-        if (IsFallen) { steerAccum = 0f; return; }
+        if (IsFallen) 
+        { 
+            steerAccum = 0f; 
+            return; 
+        }
 
-        if (mouse.leftButton.wasPressedThisFrame) RegisterPedal(-1);
-        if (mouse.rightButton.wasPressedThisFrame) RegisterPedal(+1);
+        if (m.leftButton.wasPressedThisFrame) RegisterPedal(-1);
+        if (m.rightButton.wasPressedThisFrame) RegisterPedal(+1);
 
-        steerAccum += mouse.delta.ReadValue().x;
+        steerAccum += m.delta.ReadValue().x;
         leanInput = (kb.dKey.isPressed ? 1f : 0f) - (kb.aKey.isPressed ? 1f : 0f);
         braking = kb.sKey.isPressed;
         absorbing = kb.wKey.isPressed;
@@ -128,17 +142,17 @@ public class BikeController : MonoBehaviour
     private void RegisterPedal(int side)
     {
         float now = Time.time;
-        float interval = now - lastPedalTime;
+        float dt_press = now - lastPedalTime;
 
-        if (side == lastPedalSide)                       // same button twice: you fumbled
+        if (side == lastPedalSide)                       
         {
             pedalPower *= sameButtonPenalty;
         }
-        else if (interval >= minPedalInterval)           // alternating and not mashing
+        else if (dt_press >= minPedalInterval)           
         {
-            bool inSweetSpot = interval >= sweetSpotInterval.x && interval <= sweetSpotInterval.y;
-            float kick = pedalKick * (inSweetSpot ? 1f : offBeatPower);
-            pedalPower = Mathf.Min(pedalPower + kick, maxPedalPower);
+            bool sweet = dt_press >= sweetSpotInterval.x && dt_press <= sweetSpotInterval.y;
+            float k = pedalKick * (sweet ? 1f : offBeatPower);
+            pedalPower = Mathf.Min(pedalPower + k, maxPedalPower);
         }
         lastPedalSide = side;
         lastPedalTime = now;
@@ -149,18 +163,16 @@ public class BikeController : MonoBehaviour
         float dt = Time.fixedDeltaTime;
         Vector3 v = rb.linearVelocity;
 
-        // Vertical speed change over the last physics step = how hard we just hit something.
         float dvy = v.y - prevVy;
 
-        var zone = ActiveZone;
-        float blend = 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, zoneBlendTime));   // fade between surfaces
-        curPedalMult = Mathf.Lerp(curPedalMult, zone != null ? zone.pedalMultiplier : 1f, blend);
-        curExtraDrag = Mathf.Lerp(curExtraDrag, zone != null ? zone.extraDrag : 0f, blend);
-        curWobble = Mathf.Lerp(curWobble, zone != null ? zone.wobble : roadWobble, blend);
-        curBumpMult = Mathf.Lerp(curBumpMult, zone != null ? zone.bumpMultiplier : 1f, blend);
-        float pedalMult = curPedalMult, extraDrag = curExtraDrag, wobble = curWobble, bumpMult = curBumpMult;
+        var z = activeZone;
+        float blend = 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, zoneBlendTime));   
+        curPedalMult = Mathf.Lerp(curPedalMult, z != null ? z.pedalMultiplier : 1f, blend);
+        curExtraDrag = Mathf.Lerp(curExtraDrag, z != null ? z.extraDrag : 0f, blend);
+        curWobble = Mathf.Lerp(curWobble, z != null ? z.wobble : roadWobble, blend);
+        curBumpMult = Mathf.Lerp(curBumpMult, z != null ? z.bumpMultiplier : 1f, blend);
+        float pMult = curPedalMult, xDrag = curExtraDrag, wob = curWobble, bMult = curBumpMult;
 
-        // Speed along our heading.
         Vector3 local = Quaternion.Euler(0f, -yaw, 0f) * v;
         float fwdSpeed = local.z;
         Speed = Mathf.Abs(fwdSpeed);
@@ -172,42 +184,38 @@ public class BikeController : MonoBehaviour
         }
         else
         {
-            // ---- Steering ----
-            float yawDelta = steerAccum * degreesPerMousePixel * speedFactor;   // no steering when stopped
+            float yawDelta = steerAccum * degreesPerMousePixel * speedFactor;   
             yawDelta = Mathf.Clamp(yawDelta, -maxYawRate * dt, maxYawRate * dt);
             steerAccum = 0f;
             yaw += yawDelta;
             yawRate = Mathf.Lerp(yawRate, yawDelta / dt, 0.2f);
             rb.MoveRotation(Quaternion.Euler(0f, yaw, 0f));
 
-            // ---- Pedal force (along the ground surface) ----
             pedalPower = Mathf.MoveTowards(pedalPower, 0f, pedalDecay * dt);
-            if (Grounded)
+            if (isGrounded)
             {
                 Vector3 fwd = Vector3.ProjectOnPlane(Quaternion.Euler(0f, yaw, 0f) * Vector3.forward, groundNormal).normalized;
-                rb.AddForce(fwd * (pedalPower * pedalMult), ForceMode.Acceleration);
+                rb.AddForce(fwd * (pedalPower * pMult), ForceMode.Acceleration);
             }
 
-            // ---- Balance simulation ----
             float leanAccel = 0f;
             leanAccel += Mathf.Sin(Lean * Mathf.Deg2Rad) * gravityFactor *
-                         Mathf.Lerp(lowSpeedInstability, 1f, speedFactor);         // falls over by itself
-            leanAccel -= yawRate * Speed * 0.1f * turnLeanFactor * speedFactor; // turning throws you outward
-            leanAccel += leanInput * leanControl;                                   // player correction
+                         Mathf.Lerp(lowSpeedInstability, 1f, speedFactor);         
+            leanAccel -= yawRate * Speed * 0.1f * turnLeanFactor * speedFactor; 
+            leanAccel += leanInput * leanControl;                                   
             float noise = (Mathf.PerlinNoise(Time.time * noiseSpeed, 0.37f) - 0.5f) * 2f;
-            leanAccel += noise * wobble * 10f * Mathf.Max(speedFactor, standstillWobble);                        // rough ground wobble
+            leanAccel += noise * wob * 10f * Mathf.Max(speedFactor, standstillWobble);                        
 
-            // ---- Bump kick ----
             bumpTimer -= dt;
             float excess = Mathf.Abs(dvy) - bumpThreshold;
             if (excess > 0f && Speed > 0.5f && bumpTimer <= 0f)
             {
-                bumpTimer = bumpCooldown;                                   // one bump = one kick
+                bumpTimer = bumpCooldown;                                   
                 float side = Random.value < 0.5f ? -1f : 1f;
                 float speedScale = Mathf.Clamp01(Speed / maxBumpSpeed);
-                float k = Mathf.Min(excess, 1.5f) * bumpKick * bumpMult * speedScale * (absorbing ? absorbMultiplier : 1f);
+                float k = Mathf.Min(excess, 1.5f) * bumpKick * bMult * speedScale * (absorbing ? absorbMultiplier : 1f);
                 leanVel += side * k;
-                onBump?.Invoke(excess * bumpMult);
+                onBump?.Invoke(excess * bMult);
             }
 
             leanVel += leanAccel * dt;
@@ -217,9 +225,8 @@ public class BikeController : MonoBehaviour
             if (Mathf.Abs(Lean) >= fallAngle) Fall(Mathf.Sign(Lean));
         }
 
-        // ---- Drag and sideways grip (horizontal only; vertical is left to gravity) ----
-        float drag = baseDrag + extraDrag + (braking && !IsFallen ? brakeDrag : 0f);
-        if (Grounded)
+        float drag = baseDrag + xDrag + (braking && !IsFallen ? brakeDrag : 0f);
+        if (isGrounded)
         {
             local.z *= 1f / (1f + drag * dt);
             local.x = Mathf.Lerp(local.x, 0f, lateralGrip);
@@ -227,19 +234,17 @@ public class BikeController : MonoBehaviour
         rb.linearVelocity = Quaternion.Euler(0f, yaw, 0f) * local;
         prevVy = rb.linearVelocity.y;
 
-        // ---- Visual lean ----
         if (model != null) model.localRotation = Quaternion.Euler(0f, 0f, -Lean);
     }
 
-    /// <summary>Called by Pothole (or anything else) for a sudden hit: random lean kick plus speed loss.</summary>
-    public void Jolt(float leanKick, float speedMultiplier, float severity)
+    public void Jolt(float lKick, float sMult, float sev)
     {
         if (IsFallen) return;
-        leanVel += (Random.value < 0.5f ? -1f : 1f) * leanKick * (absorbing ? absorbMultiplier : 1f);
+        leanVel += (Random.value < 0.5f ? -1f : 1f) * lKick * (absorbing ? absorbMultiplier : 1f);
         Vector3 v = rb.linearVelocity;
-        rb.linearVelocity = new Vector3(v.x * speedMultiplier, v.y, v.z * speedMultiplier);
-        pedalPower *= speedMultiplier;
-        onBump?.Invoke(severity);
+        rb.linearVelocity = new Vector3(v.x * sMult, v.y, v.z * sMult);
+        pedalPower *= sMult;
+        onBump?.Invoke(sev);
     }
 
     private void Fall(float side)
@@ -254,8 +259,8 @@ public class BikeController : MonoBehaviour
 
     private void UpdateFallen(float dt, ref Vector3 local)
     {
-        Lean = Mathf.MoveTowards(Lean, fallSide * fallenVisualAngle, 200f * dt);   // topple visually
-        local.z *= 1f / (1f + 6f * dt);                                           // skid to a stop
+        Lean = Mathf.MoveTowards(Lean, fallSide * fallenVisualAngle, 200f * dt);   
+        local.z *= 1f / (1f + 6f * dt);                                           
         fallTimer -= dt;
         if (fallTimer <= 0f)
         {
@@ -265,16 +270,6 @@ public class BikeController : MonoBehaviour
         }
     }
 
-    private void OnGUI()
-    {
-        if (!showDebug) return;
-        var style = new GUIStyle(GUI.skin.label) { fontSize = 20 };
-        style.normal.textColor = Color.white;
-        GUI.Label(new Rect(10, 10, 700, 40),
-            $"Speed {Speed:F1}   Lean {Lean:F1} / {fallAngle:F0}   Surface {CurrentSurface}   Fallen {IsFallen}", style);
-    }
-
-    // ---- Ground contact (works for any ground: terrain, cubes, meshes) ----
     private void OnCollisionStay(Collision col)
     {
         for (int i = 0; i < col.contactCount; i++)
@@ -289,16 +284,18 @@ public class BikeController : MonoBehaviour
         }
     }
 
-    // ---- Surface zones (trigger volumes) ----
     private void OnTriggerEnter(Collider other)
     {
         var z = other.GetComponent<SurfaceZone>();
         if (z != null && !zones.Contains(z)) zones.Add(z);
     }
 
-    private void OnTriggerExit(Collider other)
+    private void OnGUI()
     {
-        var z = other.GetComponent<SurfaceZone>();
-        if (z != null) zones.Remove(z);
+        if (!showDebug) return;
+        var style = new GUIStyle(GUI.skin.label) { fontSize = 20 };
+        style.normal.textColor = Color.white;
+        GUI.Label(new Rect(10, 10, 700, 40),
+            $"Speed {Speed:F1}   Lean {Lean:F1} / {fallAngle:F0}   Surface {CurrentSurface}   Fallen {IsFallen}", style);
     }
 }
